@@ -105,3 +105,9 @@ Files and reservations pin their storage version. Switching buckets preserves th
 `DELETE /api/v1/uploads/:id` cancels an inactive upload belonging to the same user/key/workspace, removes its staging object, then deletes the reservation. It never deletes a completed file. Active receiving/finalizing leases are protected. Browser-detected failures call cancellation automatically.
 
 Successful finalization immediately removes the temporary reservation; permanent metadata stays in files. Pending reservations have a renewable 30-minute expiry, and failed attempts have a 5-minute expiry. MongoDB's TTL monitor removes abandoned expired documents asynchronously. R2 staging lifecycle cleanup is still required for tabs/processes that disappear without sending cancellation. Files are not deduplicated by name: a different requestId intentionally creates a new upload.
+
+## File workspace interactions
+
+The Files page supports thumbnail and list views, in-app image/video/audio previews, and bounded text previews (first 128 KiB). `GET /api/v1/content/:id?preview=1` uses inline disposition only for allowed inert image, video, and audio types. Authentication, key ownership, range handling, and no-store policy are the same as the content endpoint. Active formats remain attachment downloads.
+
+Select files with checkboxes, Ctrl/Cmd-click, Shift-click ranges, or Ctrl/Cmd+A (loaded files only). Use Move to choose a destination, drop selected files onto a folder or ancestor breadcrumb, or cut and paste with Ctrl/Cmd+X and Ctrl/Cmd+V. Each move reuses the authorized `PATCH /api/v1/files/:id` R2 move operation. A batch has bounded concurrency and is not atomic: failures are reported, successful moves are kept, and failed cut items remain available to retry. Links and visibility do not change. Viewers can select and preview but cannot move, delete, or change visibility.

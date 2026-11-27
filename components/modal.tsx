@@ -8,7 +8,9 @@ export function Modal({
   description,
   children,
   onClose,
+  className = "",
 }: {
+  className?: string;
   title: string;
   description?: string;
   children: React.ReactNode;
@@ -57,7 +59,7 @@ export function Modal({
       }}
     >
       <div
-        className="modal"
+        className={`modal ${className}`}
         role="dialog"
         aria-modal="true"
         aria-label={title}

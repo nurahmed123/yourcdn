@@ -2166,3 +2166,53 @@ test("top-level folders cannot use the temporary upload prefix", async () => {
   const parent = await createFolder(p, { name: "media" });
   await createFolder(p, { name: "staging", parentId: parent.id });
 });
+
+test("inline preview checks private access, serves byte ranges, and keeps active formats as downloads", async () => {
+  const a = await setup();
+  const id = randomUUID();
+  const files = await collection("files");
+  await files.insertOne({
+    _id: id,
+    workspaceId: a.workspaceId,
+    status: "ready",
+    visibility: "private",
+    name: "clip.mp4",
+    contentType: "video/mp4",
+    objectKey: "clip.mp4",
+    size: 5,
+  });
+  s3.on(GetObjectCommand).callsFake(() => ({
+    ContentLength: 1,
+    ContentRange: "bytes 0-0/5",
+    Body: { transformToWebStream: () => new Response("x").body },
+  }));
+  const url = `v1/content/${id}?preview=1`;
+  await assert.rejects(
+    dispatch(request(url), ["v1", "content", id]),
+    status(401),
+  );
+  const response = (await dispatch(
+    request(url, "GET", undefined, { ...a.headers, Range: "bytes=0-0" }),
+    ["v1", "content", id],
+  )) as Response;
+  assert.equal(response.status, 206);
+  assert.match(response.headers.get("content-disposition")!, /^inline;/);
+  assert.equal(response.headers.get("content-range"), "bytes 0-0/5");
+  assert.match(response.headers.get("cache-control")!, /no-store/);
+  assert.equal(
+    s3.commandCalls(GetObjectCommand).at(-1)!.args[0].input.Range,
+    "bytes=0-0",
+  );
+  await response.body?.cancel();
+  await files.updateOne(
+    { _id: id },
+    { $set: { contentType: "image/svg+xml", name: "drawing.svg" } },
+  );
+  const svg = (await dispatch(request(url, "GET", undefined, a.headers), [
+    "v1",
+    "content",
+    id,
+  ])) as Response;
+  assert.match(svg.headers.get("content-disposition")!, /^attachment;/);
+  await svg.body?.cancel();
+});

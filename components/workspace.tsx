@@ -1,5 +1,6 @@
 "use client";
 import { Brand, BrandMark } from "./brand";
+import { FileLibrary } from "./file-library";
 import { Modal } from "./modal";
 import { useEffect, useRef, useState, useCallback } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
@@ -9,15 +10,12 @@ import { uploadFile } from "./upload-file";
 import { ApiDocumentation } from "./api-documentation";
 import { StorageSettings } from "./storage-settings";
 import { ProfileSettings } from "./profile-settings";
-import { MoveFileDialog } from "./move-file";
 import {
   Activity,
-  ArrowDown,
   ArrowDownToLine,
   ArrowRight,
   ArrowUpRight,
   Check,
-  CheckCheck,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -25,7 +23,6 @@ import {
   Cloud,
   Code2,
   Copy,
-  Database,
   File,
   FileArchive,
   FileAudio,
@@ -35,7 +32,6 @@ import {
   FileVideo,
   FolderOpen,
   Globe2,
-  Grid2X2,
   HardDrive,
   KeyRound,
   LayoutDashboard,
@@ -49,8 +45,6 @@ import {
   Search,
   Settings2,
   ShieldCheck,
-  SlidersHorizontal,
-  Terminal,
   Trash2,
   Upload,
   Users,
@@ -201,7 +195,6 @@ export default function Workspace({ initialUser }: { initialUser: User }) {
       [],
     ),
     [folderOpen, setFolderOpen] = useState(false),
-    [movingFile, setMovingFile] = useState<StoredFile | null>(null),
     [visibilityFile, setVisibilityFile] = useState<StoredFile | null>(null);
   const [mobile, setMobile] = useState(false),
     [user, setUser] = useState<User | null>(initialUser),
@@ -215,9 +208,6 @@ export default function Workspace({ initialUser }: { initialUser: User }) {
     [pageError, setPageError] = useState("");
   const [search, setSearch] = useState(""),
     [type, setType] = useState("all"),
-    [grid, setGrid] = useState(false),
-    [sort, setSort] = useState("newest"),
-    [selected, setSelected] = useState<string[]>([]),
     [cursor, setCursor] = useState<string | null>(null),
     [toast, setToast] = useState("");
   const [busy, setBusy] = useState(false);
@@ -345,7 +335,6 @@ export default function Workspace({ initialUser }: { initialUser: User }) {
         setBreadcrumbs(folderResult.breadcrumbs);
         setFiles((old) => (next ? [...old, ...result.files] : result.files));
         setCursor(result.nextCursor);
-        if (!next) setSelected([]);
       } catch (e) {
         if (request === fileRequest.current) setPageError((e as Error).message);
       } finally {
@@ -538,13 +527,6 @@ export default function Workspace({ initialUser }: { initialUser: User }) {
       setBusy(false);
     }
   }
-  const sortedFiles = [...files].sort((a, b) =>
-    sort === "name"
-      ? a.name.localeCompare(b.name)
-      : sort === "size"
-        ? b.size - a.size
-        : new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-  );
   const navItems = [
     { name: "Overview", icon: LayoutDashboard },
     { name: "File library", icon: FolderOpen },
@@ -967,591 +949,69 @@ export default function Workspace({ initialUser }: { initialUser: User }) {
                   </section>
                 </div>
               ) : (
-                <div className="library-layout">
-                  <section className="panel file-panel">
-                    <div className="library-header">
-                      <div>
-                        <h2>
-                          All files
-                          <span className="count-badge">
-                            {stats?.totals.count || 0}
-                          </span>
-                        </h2>
-                        <p>Everything you’ve uploaded, in one place.</p>
-                      </div>
-                      <div className="view-toggle" aria-label="File display">
-                        <button
-                          aria-label="List view"
-                          aria-pressed={!grid}
-                          className={!grid ? "selected" : ""}
-                          onClick={() => setGrid(false)}
-                        >
-                          <List size={17} />
-                        </button>
-                        <button
-                          aria-label="Grid view"
-                          aria-pressed={grid}
-                          className={grid ? "selected" : ""}
-                          onClick={() => setGrid(true)}
-                        >
-                          <Grid2X2 size={16} />
-                        </button>
-                      </div>
-                    </div>
-                    <div className="folder-toolbar">
-                      <div className="folder-breadcrumbs">
-                        <button onClick={() => push("/files")}>
-                          <FolderOpen size={15} />
-                          All files
-                        </button>
-                        {breadcrumbs.map((f) => (
-                          <span key={f.id}>
-                            <ChevronRight size={13} />
-                            <button
-                              onClick={() => push(`/files?folder=${f.id}`)}
-                            >
-                              {f.name}
-                            </button>
-                          </span>
-                        ))}
-                      </div>
-                      {canEdit && (
-                        <button
-                          className="button secondary small"
-                          onClick={() => setFolderOpen(true)}
-                        >
-                          <Plus size={14} />
-                          New folder
-                        </button>
-                      )}
-                    </div>
-                    {canEdit && (
-                      <div
-                        className={`dropzone ${drag ? "dragging" : ""}`}
-                        onDragOver={(e) => {
-                          e.preventDefault();
-                          setDrag(true);
-                        }}
-                        onDragLeave={() => setDrag(false)}
-                        onDrop={(e) => {
-                          e.preventDefault();
-                          setDrag(false);
-                          addFiles(e.dataTransfer.files);
-                        }}
-                      >
-                        <span className="upload-cloud">
-                          <Upload size={24} strokeWidth={1.7} />
-                        </span>
-                        <div>
-                          <strong>
-                            Drop your files here, or{" "}
-                            <button
-                              onClick={() => {
-                                if (requireUser()) input.current?.click();
-                              }}
-                            >
-                              browse files
-                            </button>
-                          </strong>
-                          <p>
-                            Images, videos, documents, and everything in
-                            between.
-                          </p>
-                        </div>
-                        <span className="dropzone-note">
-                          <LockKeyhole size={13} />
-                          Private by default
-                        </span>
-                      </div>
-                    )}
-                    <div className="library-controls">
-                      <div className="type-tabs">
-                        {[
-                          ["all", "All files"],
-                          ["image", "Images"],
-                          ["video", "Videos"],
-                          ["application", "Documents"],
-                          ["audio", "Audio"],
-                        ].map(([id, label]) => (
-                          <button
-                            key={id}
-                            className={type === id ? "active" : ""}
-                            onClick={() => setType(id)}
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                      <div className="search-sort">
-                        <label className="search">
-                          <Search size={16} />
-                          <input
-                            ref={searchInput}
-                            value={search}
-                            onChange={(e) => setSearch(e.target.value)}
-                            placeholder="Search files…"
-                            aria-label="Search files"
-                          />
-                          <kbd>⌘ K</kbd>
-                        </label>
-                        <label className="sort-control">
-                          <SlidersHorizontal size={16} />
-                          <select
-                            aria-label="Sort files"
-                            value={sort}
-                            onChange={(e) => setSort(e.target.value)}
-                          >
-                            <option value="newest">Newest</option>
-                            <option value="name">Name</option>
-                            <option value="size">Size</option>
-                          </select>
-                        </label>
-                      </div>
-                    </div>
-                    {canEdit && selected.length > 0 && (
-                      <div className="selection-bar">
-                        <span>{selected.length} selected</span>
-                        <button
-                          className="text-button danger"
-                          onClick={() => void deleteFiles(selected)}
-                        >
-                          <Trash2 size={14} />
-                          Delete selected
-                        </button>
-                      </div>
-                    )}
-                    {folders.length > 0 && (
-                      <div className="folder-grid">
-                        {folders.map((f) => (
-                          <div className="folder-card" key={f.id}>
-                            <button
-                              className="folder-open"
-                              onClick={() => push(`/files?folder=${f.id}`)}
-                            >
-                              <FolderOpen size={24} />
-                              <strong>{f.name}</strong>
-                            </button>
-                            {canEdit && (
-                              <div>
-                                <button
-                                  className="icon-button"
-                                  aria-label={`Rename ${f.name}`}
-                                  onClick={async () => {
-                                    const name = window.prompt(
-                                      "Folder name",
-                                      f.name,
-                                    );
-                                    if (!name) return;
-                                    try {
-                                      await api(`v1/folders/${f.id}`, {
-                                        method: "PATCH",
-                                        body: JSON.stringify({ name }),
-                                      });
-                                      await loadFiles();
-                                    } catch (e) {
-                                      notify((e as Error).message);
-                                    }
-                                  }}
-                                >
-                                  <Settings2 size={13} />
-                                </button>
-                                <button
-                                  className="icon-button danger"
-                                  aria-label={`Delete folder ${f.name}`}
-                                  onClick={async () => {
-                                    if (
-                                      !window.confirm(
-                                        "Delete this empty folder?",
-                                      )
-                                    )
-                                      return;
-                                    try {
-                                      await api(`v1/folders/${f.id}`, {
-                                        method: "DELETE",
-                                      });
-                                      await loadFiles();
-                                    } catch (e) {
-                                      notify((e as Error).message);
-                                    }
-                                  }}
-                                >
-                                  <Trash2 size={13} />
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    {loading && files.length === 0 ? (
-                      <div className="empty-state">
-                        <Loader2 className="spin" />
-                        <p>Loading your files…</p>
-                      </div>
-                    ) : sortedFiles.length === 0 ? (
-                      <>
-                        <div className="table-header">
-                          <span>
-                            File name <ArrowDown size={12} />
-                          </span>
-                          <span>Size</span>
-                          <span>Visibility</span>
-                          <span>Uploaded</span>
-                        </div>
-                        <div className="empty-state">
-                          <div className="empty-illustration">
-                            <span className="empty-file left">
-                              <FileImage size={28} />
-                            </span>
-                            <span className="empty-file right">
-                              <FileCode2 size={26} />
-                            </span>
-                            <span className="empty-folder">
-                              <FolderOpen size={43} strokeWidth={1.2} />
-                            </span>
-                          </div>
-                          <h3>
-                            {search || type !== "all"
-                              ? "No matching files"
-                              : "No files in this folder yet"}
-                          </h3>
-                          <p>
-                            {search || type !== "all"
-                              ? "Try another search or select a different file type."
-                              : canEdit
-                                ? "Upload a file here, or create a folder to keep things organized."
-                                : "There are no files in this folder yet."}
-                          </p>
-                          {(search || type !== "all" || canEdit) && (
-                            <button
-                              className="button secondary"
-                              onClick={() => {
-                                if (search || type !== "all") {
-                                  setSearch("");
-                                  setType("all");
-                                } else if (requireUser()) {
-                                  setQueue([]);
-                                  setUploadOpen(true);
-                                }
-                              }}
-                            >
-                              {search || type !== "all" ? (
-                                "Clear filters"
-                              ) : (
-                                <>
-                                  <Upload size={15} />
-                                  Upload your first file
-                                </>
-                              )}
-                            </button>
-                          )}
-                        </div>
-                      </>
-                    ) : grid ? (
-                      <div className="file-grid">
-                        {sortedFiles.map((f) => (
-                          <article className="file-card" key={f.id}>
-                            <div className="file-card-preview">
-                              <FileIcon type={f.contentType} />
-                              <VisibilityBadge
-                                file={f}
-                                onEdit={
-                                  canEdit
-                                    ? () => setVisibilityFile(f)
-                                    : undefined
-                                }
-                              />
-                            </div>
-                            <strong title={f.name}>{f.name}</strong>
-                            <small>
-                              {size(f.size)} · {date(f.createdAt)}
-                            </small>
-                            <div className="file-card-actions">
-                              {canEdit && (
-                                <button
-                                  className="icon-button"
-                                  aria-label={`Move ${f.name}`}
-                                  onClick={() => setMovingFile(f)}
-                                >
-                                  <FolderOpen size={15} />
-                                </button>
-                              )}
-                              <button
-                                className="text-button"
-                                onClick={() => void copy(f.url)}
-                              >
-                                <Copy size={13} />
-                                Copy URL
-                              </button>
-                              <a
-                                className="icon-button"
-                                href={`/api/v1/files/${f.id}/download`}
-                                aria-label={`Download ${f.name}`}
-                              >
-                                <ArrowDownToLine size={15} />
-                              </a>
-                              {canEdit && (
-                                <button
-                                  className="icon-button danger"
-                                  aria-label={`Delete ${f.name}`}
-                                  onClick={() => void deleteFiles([f.id])}
-                                >
-                                  <Trash2 size={15} />
-                                </button>
-                              )}
-                            </div>
-                          </article>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="table-scroll">
-                        <table>
-                          <thead>
-                            <tr>
-                              <th>
-                                <input
-                                  type="checkbox"
-                                  aria-label="Select all files"
-                                  disabled={!canEdit}
-                                  checked={
-                                    files.length > 0 &&
-                                    selected.length === files.length
-                                  }
-                                  onChange={(e) =>
-                                    setSelected(
-                                      e.target.checked
-                                        ? files.map((f) => f.id)
-                                        : [],
-                                    )
-                                  }
-                                />
-                              </th>
-                              <th>File name</th>
-                              <th>Size</th>
-                              <th>Visibility</th>
-                              <th>Uploaded</th>
-                              <th>
-                                <span className="sr-only">Actions</span>
-                              </th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {sortedFiles.map((f) => (
-                              <tr key={f.id}>
-                                <td>
-                                  <input
-                                    type="checkbox"
-                                    aria-label={`Select ${f.name}`}
-                                    disabled={!canEdit}
-                                    checked={selected.includes(f.id)}
-                                    onChange={(e) =>
-                                      setSelected((s) =>
-                                        e.target.checked
-                                          ? [...s, f.id]
-                                          : s.filter((id) => id !== f.id),
-                                      )
-                                    }
-                                  />
-                                </td>
-                                <td>
-                                  <div className="file-name">
-                                    <FileIcon type={f.contentType} />
-                                    <span>
-                                      <strong title={f.name}>{f.name}</strong>
-                                      <small>{f.source}</small>
-                                    </span>
-                                  </div>
-                                </td>
-                                <td className="nowrap">{size(f.size)}</td>
-                                <td>
-                                  <VisibilityBadge
-                                    file={f}
-                                    onEdit={
-                                      canEdit
-                                        ? () => setVisibilityFile(f)
-                                        : undefined
-                                    }
-                                  />
-                                </td>
-                                <td className="nowrap">{date(f.createdAt)}</td>
-                                <td>
-                                  <div className="row-actions">
-                                    {canEdit && (
-                                      <button
-                                        className="icon-button"
-                                        aria-label={`Move ${f.name}`}
-                                        onClick={() => setMovingFile(f)}
-                                      >
-                                        <FolderOpen size={15} />
-                                      </button>
-                                    )}
-                                    <button
-                                      className="icon-button"
-                                      onClick={() => void copy(f.url)}
-                                      aria-label={`Copy URL for ${f.name}`}
-                                    >
-                                      <Copy size={15} />
-                                    </button>
-                                    <a
-                                      className="icon-button"
-                                      href={`/api/v1/files/${f.id}/download`}
-                                      aria-label={`Download ${f.name}`}
-                                    >
-                                      <ArrowDownToLine size={15} />
-                                    </a>
-                                    {canEdit && (
-                                      <button
-                                        className="icon-button danger"
-                                        aria-label={`Delete ${f.name}`}
-                                        onClick={() => void deleteFiles([f.id])}
-                                      >
-                                        <Trash2 size={15} />
-                                      </button>
-                                    )}
-                                  </div>
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                    <div className="table-footer">
-                      <span>
-                        {files.length} file{files.length === 1 ? "" : "s"}
-                        {search ? " matching your search" : " in this view"}
-                      </span>
-                      {cursor ? (
-                        <button
-                          className="button small secondary"
-                          disabled={loading}
-                          onClick={() => void loadFiles(cursor)}
-                        >
-                          Load more
-                          <ChevronDown size={13} />
-                        </button>
-                      ) : (
-                        <span>
-                          <ShieldCheck size={13} />
-                          Stored on your infrastructure
-                        </span>
-                      )}
-                    </div>
-                  </section>
-                  <aside className="library-aside">
-                    <section className="panel storage-panel">
-                      <div className="panel-title">
-                        <h2>File breakdown</h2>
-                        <HardDrive size={16} />
-                      </div>
-                      <div className="storage-ring">
-                        <svg viewBox="0 0 160 160" aria-hidden="true">
-                          <circle
-                            cx="80"
-                            cy="80"
-                            r="64"
-                            fill="none"
-                            stroke="#eeedf4"
-                            strokeWidth="13"
-                          />
-                          {(() => {
-                            let offset = 0;
-                            const colors = [
-                              "#8170dc",
-                              "#64b8bb",
-                              "#e8af77",
-                              "#8aa6d5",
-                              "#b7a0ce",
-                            ];
-                            return (stats?.types || []).map((t, i) => {
-                              const ratio =
-                                  t.bytes /
-                                  Math.max(stats?.totals.bytes || 1, 1),
-                                start = offset;
-                              offset += ratio;
-                              return (
-                                <circle
-                                  key={t._id}
-                                  cx="80"
-                                  cy="80"
-                                  r="64"
-                                  fill="none"
-                                  stroke={colors[i % 5]}
-                                  strokeWidth="13"
-                                  strokeDasharray={`${ratio * 402} 402`}
-                                  strokeDashoffset={-start * 402}
-                                  transform="rotate(-90 80 80)"
-                                />
-                              );
-                            });
-                          })()}
-                        </svg>
-                        <div>
-                          <strong>
-                            {stats ? size(stats.totals.bytes) : "0 B"}
-                          </strong>
-                          <span>Total storage</span>
-                        </div>
-                      </div>
-                      <div className="storage-legend">
-                        {[
-                          ["image", "Images", "#8170dc"],
-                          ["video", "Videos", "#64b8bb"],
-                          ["application", "Documents", "#e8af77"],
-                          ["audio", "Audio", "#8aa6d5"],
-                          ["other", "Other", "#b7a0ce"],
-                        ].map(([id, label, color]) => {
-                          const bytes = (stats?.types || [])
-                            .filter((t) =>
-                              id === "other"
-                                ? ![
-                                    "image",
-                                    "video",
-                                    "application",
-                                    "audio",
-                                  ].includes(t._id)
-                                : t._id === id,
-                            )
-                            .reduce((n, t) => n + t.bytes, 0);
-                          return (
-                            <div key={id}>
-                              <span>
-                                <i style={{ background: color }} />
-                                {label}
-                              </span>
-                              <strong>{size(bytes)}</strong>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </section>
-                    <section className="api-promo">
-                      <span className="promo-icon">
-                        <Terminal size={21} />
-                      </span>
-                      <h3>Your apps. Your CDN.</h3>
-                      <p>
-                        Upload directly from any application with a scoped API
-                        key.
-                      </p>
-                      <button onClick={() => navigate("API keys")}>
-                        Explore API keys
-                        <ArrowRight size={15} />
-                      </button>
-                      <div className="code-peek">
-                        <span>POST</span> /api/v1/uploads
-                      </div>
-                    </section>
-                    <div className="privacy-note">
-                      <ShieldCheck size={17} />
-                      <p>
-                        Your files stay yours.
-                        <br />
-                        <span>Private by default. Shared by choice.</span>
-                      </p>
-                    </div>
-                  </aside>
-                </div>
+                <FileLibrary
+                  files={files}
+                  folders={folders}
+                  breadcrumbs={breadcrumbs}
+                  folderId={folderId}
+                  loading={loading}
+                  cursor={cursor}
+                  canEdit={!!canEdit}
+                  searchRef={searchInput}
+                  search={search}
+                  type={type}
+                  onSearch={setSearch}
+                  onType={setType}
+                  onNavigate={(id) => {
+                    if (id === folderId) return;
+                    setFiles([]);
+                    setFolders([]);
+                    setLoading(true);
+                    push(id ? `/files?folder=${id}` : "/files");
+                  }}
+                  onUpload={(incoming) => {
+                    if (incoming) addFiles(incoming);
+                    else {
+                      setQueue([]);
+                      setUploadOpen(true);
+                    }
+                  }}
+                  onNewFolder={() => setFolderOpen(true)}
+                  onReload={() => loadFiles()}
+                  onLoadMore={() => void loadFiles(cursor || undefined)}
+                  onDelete={deleteFiles}
+                  onVisibility={setVisibilityFile}
+                  onNotify={notify}
+                  onRenameFolder={async (folder) => {
+                    const name = window.prompt("Folder name", folder.name);
+                    if (!name) return;
+                    try {
+                      await api(`v1/folders/${folder.id}`, {
+                        method: "PATCH",
+                        body: JSON.stringify({ name }),
+                      });
+                      await loadFiles();
+                    } catch (error) {
+                      notify((error as Error).message);
+                    }
+                  }}
+                  onDeleteFolder={async (folder) => {
+                    if (
+                      !window.confirm(
+                        `Delete the empty folder “${folder.name}”?`,
+                      )
+                    )
+                      return;
+                    try {
+                      await api(`v1/folders/${folder.id}`, {
+                        method: "DELETE",
+                      });
+                      await loadFiles();
+                    } catch (error) {
+                      notify((error as Error).message);
+                    }
+                  }}
+                />
               )}
             </>
           )}
@@ -1917,17 +1377,6 @@ export default function Workspace({ initialUser }: { initialUser: User }) {
               : "Make public"}
           </button>
         </Modal>
-      )}
-      {movingFile && (
-        <MoveFileDialog
-          file={movingFile}
-          onClose={() => setMovingFile(null)}
-          onMoved={() => {
-            setMovingFile(null);
-            void loadFiles();
-            notify("File moved.");
-          }}
-        />
       )}
       {folderOpen && (
         <Modal

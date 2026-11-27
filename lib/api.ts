@@ -1,3 +1,4 @@
+import { safeImage, safeMedia } from "./preview-policy";
 import { singleUpload } from "./single-upload";
 import { reserveUpload, cancelUpload } from "./uploads";
 import { UPLOAD_TTL_MS, FAILED_UPLOAD_TTL_MS } from "./upload-policy";
@@ -239,9 +240,12 @@ export async function dispatch(req: Request, path: string[]) {
       file.storageVersion || 1,
     );
     const object = await storage.read(file.objectKey, range);
+    const inline =
+      url.searchParams.get("preview") === "1" &&
+      (safeImage(file.contentType) || safeMedia(file.contentType));
     const headers: Record<string, string> = {
       "Content-Type": file.contentType,
-      "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+      "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(file.name)}`,
       "Content-Length": String(object.ContentLength || 0),
       "X-Content-Type-Options": "nosniff",
       "Content-Security-Policy": "default-src 'none'; sandbox",
