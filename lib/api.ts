@@ -53,6 +53,7 @@ import {
   folderFor,
 } from "./folders";
 import { sendMail } from "./mail";
+import { releaseObjectKey, reserveObjectKey } from "./object-keys";
 const idSchema = z.string().uuid();
 async function json(req: Request) {
   if (!req.headers.get("content-type")?.includes("application/json"))
@@ -654,11 +655,18 @@ export async function dispatch(req: Request, path: string[]) {
           400,
           "Uploaded file does not match the declared size or content type.",
         );
-      const finalKey = `files/${id}/${randomUUID()}/${upload.name}`;
+      const slot = await reserveObjectKey(
+        p,
+        storage,
+        upload.folderId || null,
+        upload.name,
+        id,
+      );
+      const finalKey = slot.key;
       await storage.promote(
         upload.stagingKey,
         finalKey,
-        upload.name,
+        slot.name,
         upload.contentType,
         object.ETag!,
       );
@@ -682,7 +690,7 @@ export async function dispatch(req: Request, path: string[]) {
         apiKeyId: p.keyId || null,
         folderId: upload.folderId || null,
         storageVersion: upload.storageVersion || 1,
-        name: upload.name,
+        name: slot.name,
         size: upload.size,
         contentType: upload.contentType,
         visibility: upload.visibility,
@@ -698,7 +706,10 @@ export async function dispatch(req: Request, path: string[]) {
         await collection("files")
       ).findOne({ _id: id, status: "ready" });
       if (saved!.objectKey !== finalKey)
-        await storage.remove(finalKey).catch(() => undefined);
+        await storage
+          .remove(finalKey)
+          .then(() => releaseObjectKey(p.workspaceId, finalKey, id))
+          .catch(() => undefined);
       await uploads.deleteOne({ _id: id });
       await storage.remove(upload.stagingKey).catch(() => undefined);
       await event(p.email, "Uploaded file", file.name, p.workspaceId);
@@ -758,6 +769,7 @@ export async function dispatch(req: Request, path: string[]) {
           file.storageVersion || 1,
         );
         await storage.remove(file.objectKey);
+        await releaseObjectKey(file.workspaceId, file.objectKey, file._id);
       } catch (error) {
         await files.updateOne(
           { _id: file._id, status: "deleting", deleteLock },
@@ -791,14 +803,67 @@ export async function dispatch(req: Request, path: string[]) {
         )
         .parse(await json(req));
       if (updates.folderId !== undefined) await folderFor(updates.folderId, p);
-      const file = await (
-        await collection("files")
-      ).findOneAndUpdate(
-        { _id: path[2], status: "ready", ...fileFilter(p) },
-        { $set: updates },
+      const files = await collection("files");
+      const current = await files.findOne({
+        _id: path[2],
+        status: "ready",
+        ...fileFilter(p),
+      });
+      if (!current) throw new ApiError(404, "File not found.");
+      const set: Record<string, unknown> = { ...updates };
+      let moved: { from: string; to: string; storage: any } | undefined;
+      if (
+        updates.folderId !== undefined &&
+        updates.folderId !== (current.folderId ?? null)
+      ) {
+        // Keep the R2 object in the folder it is shown in. The URL is unchanged.
+        const storage = await workspaceStorage(
+          p.workspaceId,
+          current.storageVersion || 1,
+        );
+        const slot = await reserveObjectKey(
+          p,
+          storage,
+          updates.folderId,
+          current.name,
+          current._id,
+        );
+        if (slot.key !== current.objectKey) {
+          try {
+            await storage.copy(
+              current.objectKey,
+              slot.key,
+              slot.name,
+              current.contentType,
+            );
+          } catch (error) {
+            await releaseObjectKey(p.workspaceId, slot.key, current._id);
+            throw error;
+          }
+          moved = { from: current.objectKey, to: slot.key, storage };
+          Object.assign(set, { objectKey: slot.key, name: slot.name });
+        }
+      }
+      const file = await files.findOneAndUpdate(
+        {
+          _id: current._id,
+          status: "ready",
+          ...(moved ? { objectKey: current.objectKey } : {}),
+          ...fileFilter(p),
+        },
+        { $set: set },
         { returnDocument: "after" },
       );
-      if (!file) throw new ApiError(404, "File not found.");
+      if (moved) {
+        // Success removes the old copy; a lost race removes the new one.
+        const stale = file ? moved.from : moved.to;
+        await moved.storage
+          .remove(stale)
+          .then(() => releaseObjectKey(p.workspaceId, stale, current._id))
+          .catch(() => undefined);
+      }
+      if (!file)
+        throw new ApiError(409, "The file changed while moving. Try again.");
       const action = updates.visibility
         ? `Made file ${updates.visibility}`
         : "Moved file";

@@ -92,9 +92,10 @@ export function ApiDocumentation({
 }`}</pre>
         <p>
           Size is in bytes. Private is the default visibility; use public for a
-          URL anyone can open. Optional folderPath stores the file in a folder,
-          such as website/images. Folder details are never added to this
-          response.
+          URL anyone can open. Optional folderPath stores the file in that exact
+          folder, such as website/images/photo.jpg; without a folder it is
+          stored at the root. A name that already exists in the folder becomes
+          photo (1).jpg. Folder details are never added to this response.
         </p>
         {!standalone && (
           <>
@@ -184,6 +185,8 @@ export function ApiDocumentation({
         </p>
         <p>
           <code>folderPath</code> or <code>folderId</code>: destination folder.
+          The file is stored directly in it, with no extra folders. Send these
+          fields before the file.
         </p>
         <p>
           <code>requestId</code>: a UUID. Reuse it when retrying the same file

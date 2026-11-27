@@ -186,14 +186,32 @@ async function key(
   });
   return { id, headers: { Authorization: `Bearer ${raw}` } };
 }
+// Final object keys are probed for collisions before they are written, so the
+// first HEAD of a non-staging key reports "missing" and later HEADs find it.
+function objectHead(meta: Record<string, unknown>) {
+  const seen = new Set<string>();
+  return async (input: any) => {
+    const key = String(input.Key);
+    if (!/^(staging|arionys-verification)\//.test(key) && !seen.has(key)) {
+      seen.add(key);
+      throw Object.assign(new Error("NotFound"), {
+        name: "NotFound",
+        $metadata: { httpStatusCode: 404 },
+      });
+    }
+    return meta;
+  };
+}
 function mockStorage() {
   s3.on(HeadBucketCommand).resolves({});
   s3.on(PutObjectCommand).resolves({});
-  s3.on(HeadObjectCommand).resolves({
-    ContentLength: 5,
-    ContentType: "image/jpeg",
-    ETag: '"version-a"',
-  });
+  s3.on(HeadObjectCommand).callsFake(
+    objectHead({
+      ContentLength: 5,
+      ContentType: "image/jpeg",
+      ETag: '"version-a"',
+    }),
+  );
   s3.on(CopyObjectCommand).resolves({});
   s3.on(DeleteObjectCommand).resolves({});
   s3.on(GetObjectCommand).resolves({
@@ -695,11 +713,13 @@ test("file size mismatches cannot create published metadata", async () => {
     ),
     ["v1", "uploads"],
   )) as any;
-  s3.on(HeadObjectCommand).resolves({
-    ContentLength: 4,
-    ContentType: "image/jpeg",
-    ETag: '"a"',
-  });
+  s3.on(HeadObjectCommand).callsFake(
+    objectHead({
+      ContentLength: 4,
+      ContentType: "image/jpeg",
+      ETag: '"a"',
+    }),
+  );
   await assert.rejects(
     () =>
       dispatch(request(`v1/uploads/${r.id}/complete`, "POST", {}, k.headers), [
@@ -1681,9 +1701,9 @@ function multipart(
   count = 1,
 ) {
   const form = new FormData();
+  for (const [name, value] of Object.entries(fields)) form.append(name, value);
   for (let i = 0; i < count; i++)
     form.append("file", new Blob([bytes], { type: "image/jpeg" }), "photo.jpg");
-  for (const [name, value] of Object.entries(fields)) form.append(name, value);
   return new Request(`${origin}/api/v1/upload`, {
     method: "POST",
     headers: {
@@ -1862,11 +1882,13 @@ test("single-call streams files across R2 multipart parts", async () => {
   s3.on(CreateMultipartUploadCommand).resolves({ UploadId: "test-multipart" });
   s3.on(UploadPartCommand).resolves({ ETag: '"part-etag"' });
   s3.on(CompleteMultipartUploadCommand).resolves({ ETag: '"complete-etag"' });
-  s3.on(HeadObjectCommand).resolves({
-    ContentLength: bytes.length,
-    ContentType: "image/jpeg",
-    ETag: '"stored-etag"',
-  });
+  s3.on(HeadObjectCommand).callsFake(
+    objectHead({
+      ContentLength: bytes.length,
+      ContentType: "image/jpeg",
+      ETag: '"stored-etag"',
+    }),
+  );
   const result = (await dispatch(multipart(headers, {}, bytes), [
     "v1",
     "upload",
@@ -1910,11 +1932,13 @@ test("new keys can use the R2 size ceiling with disk-backed multipart uploads", 
   });
   s3.on(CompleteMultipartUploadCommand).resolves({ ETag: '"complete"' });
   const bytes = "a".repeat(6 * 1024 * 1024);
-  s3.on(HeadObjectCommand).resolves({
-    ContentLength: bytes.length,
-    ContentType: "image/jpeg",
-    ETag: '"complete"',
-  });
+  s3.on(HeadObjectCommand).callsFake(
+    objectHead({
+      ContentLength: bytes.length,
+      ContentType: "image/jpeg",
+      ETag: '"complete"',
+    }),
+  );
 
   // Simulate the part planning for a large request without allocating its entire body.
   const declaredLength = 5 * 1024 * 1024 * 10_000 + 10_000;
@@ -2022,4 +2046,123 @@ test("visibility changes require editor access and stay within file ownership", 
   );
   await assert.rejects(patch(a.headers), status(403));
   assert.equal((await files.findOne({ _id: id }))!.visibility, "private");
+});
+
+test("uploads are stored at exactly the given folder path, or the bucket root", async () => {
+  const { headers, workspaceId } = await setup();
+  mockStorage();
+  const upload = (fields: Record<string, string>) =>
+    dispatch(multipart(headers, fields), ["v1", "upload"]) as Promise<Response>;
+  assert.equal((await upload({ folderPath: "website/images" })).status, 201);
+  assert.equal((await upload({})).status, 201);
+  const files = await (
+    await collection("files")
+  )
+    .find({ workspaceId })
+    .sort({ createdAt: 1 })
+    .toArray();
+  assert.deepEqual(
+    files.map((f) => f.objectKey),
+    ["website/images/photo.jpg", "photo.jpg"],
+  );
+  assert.equal(files[1].folderId, null);
+  const keys = s3
+    .commandCalls(PutObjectCommand)
+    .map((c) => c.args[0].input.Key);
+  assert.deepEqual(keys, ["website/images/photo.jpg", "photo.jpg"]);
+});
+
+test("same-name uploads in one folder get a numbered name instead of overwriting", async () => {
+  const { headers } = await setup();
+  mockStorage();
+  const first = await (
+    (await dispatch(multipart(headers, { folderPath: "docs" }), [
+      "v1",
+      "upload",
+    ])) as Response
+  ).json();
+  const second = await (
+    (await dispatch(multipart(headers, { folderPath: "docs" }), [
+      "v1",
+      "upload",
+    ])) as Response
+  ).json();
+  assert.equal(first.name, "photo.jpg");
+  assert.equal(second.name, "photo (1).jpg");
+  const keys = (await (await collection("files")).find().toArray())
+    .map((f) => f.objectKey)
+    .sort();
+  assert.deepEqual(keys, ["docs/photo (1).jpg", "docs/photo.jpg"]);
+});
+
+test("folder fields sent after the file still place it in that folder", async () => {
+  const { headers } = await setup();
+  mockStorage();
+  const form = new FormData();
+  form.append("file", new Blob(["hello"], { type: "image/jpeg" }), "photo.jpg");
+  form.append("folderPath", "late/arrival");
+  const response = (await dispatch(
+    new Request(`${origin}/api/v1/upload`, {
+      method: "POST",
+      headers: { Origin: origin, "Content-Length": "2048", ...headers },
+      body: form,
+    }),
+    ["v1", "upload"],
+  )) as Response;
+  assert.equal(response.status, 201);
+  const file = await (await collection("files")).findOne({});
+  assert.equal(file!.objectKey, "late/arrival/photo.jpg");
+  assert.equal(
+    s3.commandCalls(CopyObjectCommand)[0].args[0].input.Key,
+    "late/arrival/photo.jpg",
+  );
+  assert.deepEqual(
+    s3.commandCalls(DeleteObjectCommand).map((c) => c.args[0].input.Key),
+    ["photo.jpg"],
+  );
+  assert.equal(
+    await (await collection("objectKeys")).countDocuments({ key: "photo.jpg" }),
+    0,
+  );
+});
+
+test("moving a file moves its R2 object and keeps the URL", async () => {
+  const a = await setup();
+  mockStorage();
+  const uploaded = await (
+    (await dispatch(multipart(a.headers, {}), ["v1", "upload"])) as Response
+  ).json();
+  const id = uploaded.url.split("/").pop();
+  const p = await authenticate(a.req);
+  const folder = await createFolder(p, { name: "Archive" });
+  const moved = (await dispatch(
+    request(`v1/files/${id}`, "PATCH", { folderId: folder.id }, a.headers),
+    ["v1", "files", id],
+  )) as any;
+  assert.equal(moved.url, uploaded.url);
+  const file = await (await collection("files")).findOne({ _id: id });
+  assert.equal(file!.objectKey, "Archive/photo.jpg");
+  assert.equal(file!.folderId, folder.id);
+  assert.deepEqual(
+    s3.commandCalls(DeleteObjectCommand).map((c) => c.args[0].input.Key),
+    ["photo.jpg"],
+  );
+  await dispatch(request(`v1/files/${id}`, "DELETE", undefined, a.headers), [
+    "v1",
+    "files",
+    id,
+  ]);
+  assert.equal(await (await collection("objectKeys")).countDocuments(), 0);
+});
+
+test("top-level folders cannot use the temporary upload prefix", async () => {
+  const a = await setup(),
+    p = await authenticate(a.req);
+  await assert.rejects(() => createFolder(p, { name: "staging" }), status(400));
+  await assert.rejects(
+    () => resolveFolder(p, { folderPath: "staging/x" }),
+    status(400),
+  );
+  const parent = await createFolder(p, { name: "media" });
+  await createFolder(p, { name: "staging", parentId: parent.id });
 });

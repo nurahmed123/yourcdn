@@ -31,11 +31,12 @@ export function uploadFile(
     };
     xhr.onerror = () =>
       reject(new Error("Upload interrupted. Check your connection and retry."));
+    // Options go before the file so the server writes it straight to its folder.
     const form = new FormData();
-    form.append("file", file);
     form.append("visibility", options.visibility || "private");
     form.append("requestId", options.requestId);
     if (options.folderId) form.append("folderId", options.folderId);
+    form.append("file", file);
     xhr.send(form);
   });
 }

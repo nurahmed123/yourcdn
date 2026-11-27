@@ -1,10 +1,14 @@
 import { spoolUpload } from "./large-upload";
-import { R2_MIN_PART_BYTES } from "./upload-policy";
+import { R2_MAX_PARTS, R2_MIN_PART_BYTES } from "./upload-policy";
 import { Upload } from "@aws-sdk/lib-storage";
 import type { Readable } from "node:stream";
 import { randomUUID } from "node:crypto";
 import {
   S3Client,
+  CreateMultipartUploadCommand,
+  UploadPartCopyCommand,
+  CompleteMultipartUploadCommand,
+  AbortMultipartUploadCommand,
   PutObjectCommand,
   HeadObjectCommand,
   HeadBucketCommand,
@@ -27,8 +31,17 @@ export function client(credentials: R2Credentials) {
     maxAttempts: 2,
   });
 }
+// A single CopyObject is limited to 5 GiB; larger objects are copied in parts.
+const MAX_SINGLE_COPY_BYTES = 5 * 1024 ** 3;
 export function storageFor(c: R2Credentials) {
   const s3 = client(c);
+  const source = (key: string) =>
+    `${c.bucket}/${key.split("/").map(encodeURIComponent).join("/")}`;
+  const metadata = (name: string, type: string) => ({
+    ContentType: type,
+    ContentDisposition: `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+    CacheControl: "private, no-store",
+  });
   return {
     async putStream(
       key: string,
@@ -106,14 +119,80 @@ export function storageFor(c: R2Credentials) {
         new CopyObjectCommand({
           Bucket: c.bucket,
           Key: final,
-          CopySource: `${c.bucket}/${staging.split("/").map(encodeURIComponent).join("/")}`,
+          CopySource: source(staging),
           CopySourceIfMatch: etag,
           MetadataDirective: "REPLACE",
-          ContentType: type,
-          ContentDisposition: `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
-          CacheControl: "private, no-store",
+          ...metadata(name, type),
         }),
       ),
+    // Server-side copy used when a file moves to another folder.
+    async copy(from: string, to: string, name: string, type: string) {
+      const head = await s3.send(
+        new HeadObjectCommand({ Bucket: c.bucket, Key: from }),
+      );
+      const size = head.ContentLength || 0;
+      if (size <= MAX_SINGLE_COPY_BYTES) {
+        await s3.send(
+          new CopyObjectCommand({
+            Bucket: c.bucket,
+            Key: to,
+            CopySource: source(from),
+            CopySourceIfMatch: head.ETag,
+            MetadataDirective: "REPLACE",
+            ...metadata(name, type),
+          }),
+        );
+        return;
+      }
+      const partSize = Math.max(
+        Math.ceil(size / R2_MAX_PARTS),
+        512 * 1024 ** 2,
+      );
+      const { UploadId } = await s3.send(
+        new CreateMultipartUploadCommand({
+          Bucket: c.bucket,
+          Key: to,
+          ...metadata(name, type),
+        }),
+      );
+      try {
+        const Parts = [];
+        for (let start = 0, n = 1; start < size; start += partSize, n++) {
+          const end = Math.min(start + partSize, size) - 1;
+          const part = await s3.send(
+            new UploadPartCopyCommand({
+              Bucket: c.bucket,
+              Key: to,
+              UploadId,
+              PartNumber: n,
+              CopySource: source(from),
+              CopySourceIfMatch: head.ETag,
+              CopySourceRange: `bytes=${start}-${end}`,
+            }),
+          );
+          Parts.push({ PartNumber: n, ETag: part.CopyPartResult?.ETag });
+        }
+        await s3.send(
+          new CompleteMultipartUploadCommand({
+            Bucket: c.bucket,
+            Key: to,
+            UploadId,
+            MultipartUpload: { Parts },
+          }),
+        );
+      } catch (error) {
+        await s3
+          .send(
+            new AbortMultipartUploadCommand({
+              Bucket: c.bucket,
+              Key: to,
+              UploadId,
+            }),
+          )
+          .catch(() => undefined);
+        throw error;
+      }
+    },
     remove: (key: string) =>
       s3.send(new DeleteObjectCommand({ Bucket: c.bucket, Key: key })),
     downloadUrl: (key: string) =>

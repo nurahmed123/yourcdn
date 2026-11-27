@@ -12,6 +12,19 @@ export const folderName = z
     (v) => !/[\\/\x00-\x1f\x7f]/.test(v) && v !== "." && v !== "..",
     "Folder names cannot contain slashes or traversal segments.",
   );
+// Top-level R2 prefixes the app itself writes to (temporary uploads and
+// storage verification) cannot be used as top-level folder names.
+const RESERVED_ROOT_FOLDERS = ["staging", "arionys-verification"];
+export function isReservedRootFolder(name: string) {
+  return RESERVED_ROOT_FOLDERS.includes(name.toLowerCase());
+}
+function assertFolderName(name: string, parentId: string | null) {
+  if (parentId === null && isReservedRootFolder(name))
+    throw new ApiError(
+      400,
+      `"${name}" is reserved and cannot be used as a top-level folder name.`,
+    );
+}
 export async function folderFor(id: string | null, p: Principal) {
   if (id === null) return null;
   z.string().uuid().parse(id);
@@ -41,6 +54,7 @@ export async function createFolder(p: Principal, body: unknown) {
       parentId: z.string().uuid().nullable().default(null),
     })
     .parse(body);
+  assertFolderName(b.name, b.parentId);
   await folderFor(b.parentId, p);
   if ((await folderPath(b.parentId, p)).length >= 31)
     throw new ApiError(400, "Maximum folder depth exceeded.");
@@ -131,6 +145,7 @@ export async function renameFolder(p: Principal, id: string, body: unknown) {
   if (!canWrite(p.role)) throw new ApiError(403, "Editor access is required.");
   const f = await folderFor(id, p);
   const b = z.object({ name: folderName }).parse(body);
+  assertFolderName(b.name, f!.parentId);
   try {
     await (
       await collection("folders")

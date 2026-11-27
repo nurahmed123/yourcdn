@@ -8,6 +8,7 @@ import { ApiError, cleanName, hash, required } from "./security";
 import { workspaceStorage } from "./workspaces";
 import { resolveFolder } from "./folders";
 import { uploadOwner } from "./uploads";
+import { releaseObjectKey, reserveObjectKey } from "./object-keys";
 import {
   R2_MAX_PARTS,
   R2_MIN_PART_BYTES,
@@ -60,7 +61,9 @@ export async function singleUpload(req: Request) {
   }
   const storage = await workspaceStorage(p.workspaceId);
   const id = randomUUID();
-  let finalKey: string | undefined;
+  // Where the bytes live in R2: "<folder path>/<name>" or "<name>" at the root.
+  let placement:
+    { key: string; name: string; folderId: string | null } | undefined;
   let committed = false;
   let size = 0,
     name = "",
@@ -98,7 +101,6 @@ export async function singleUpload(req: Request) {
     }
     name = cleanName(info.filename || "file");
     contentType = info.mimeType;
-    finalKey = `files/${id}/${randomUUID()}/${name}`;
     stream.on("limit", () => {
       failure = new ApiError(413, "File exceeds the upload size limit.");
       source.destroy(failure as Error);
@@ -120,17 +122,32 @@ export async function singleUpload(req: Request) {
         }
       })(),
     );
-    task = storage
-      .putStream(finalKey, contentType, body, req.signal, name, partSize)
-      .catch((error) => {
-        failure ||=
-          error instanceof ApiError
-            ? error
-            : new ApiError(502, "Storage upload failed. Please retry.");
-        source.destroy(failure as Error);
-        body.destroy();
-        stream.resume();
+    // Folder fields sent before the file decide the key up front, so the bytes
+    // stream straight to their final place.
+    task = (async () => {
+      const folderId = await resolveFolder(p, {
+        folderId: fields.folderId,
+        folderPath: fields.folderPath,
       });
+      const slot = await reserveObjectKey(p, storage, folderId, name, id);
+      placement = { ...slot, folderId };
+      await storage.putStream(
+        slot.key,
+        contentType,
+        body,
+        req.signal,
+        slot.name,
+        partSize,
+      );
+    })().catch((error) => {
+      failure ||=
+        error instanceof ApiError || error instanceof z.ZodError
+          ? error
+          : new ApiError(502, "Storage upload failed. Please retry.");
+      source.destroy(failure as Error);
+      body.destroy();
+      stream.resume();
+    });
   });
   try {
     await new Promise<void>((resolve, reject) => {
@@ -150,7 +167,7 @@ export async function singleUpload(req: Request) {
     });
     await task;
     if (failure) throw failure;
-    if (!task || !size || !finalKey)
+    if (!task || !size || !placement)
       throw new ApiError(400, "Choose a non-empty file.");
     const b = fieldsSchema.parse(fields);
     const headerId = req.headers.get("idempotency-key");
@@ -190,7 +207,16 @@ export async function singleUpload(req: Request) {
     });
     if (existing) return response(existing, 200);
     const folderId = await resolveFolder(p, b);
-    const object = await storage.head(finalKey);
+    if (folderId !== placement.folderId) {
+      // Folder fields arrived after the file: move the object into place.
+      const previous = placement;
+      const slot = await reserveObjectKey(p, storage, folderId, name, id);
+      await storage.copy(previous.key, slot.key, slot.name, contentType);
+      placement = { ...slot, folderId };
+      await storage.remove(previous.key).catch(() => undefined);
+      await releaseObjectKey(p.workspaceId, previous.key, id);
+    }
+    const object = await storage.head(placement.key);
     if (
       object.ContentLength !== size ||
       object.ContentType !== contentType ||
@@ -204,11 +230,11 @@ export async function singleUpload(req: Request) {
       requestFingerprint: fingerprint,
       folderId,
       storageVersion: storage.storageVersion,
-      name,
+      name: placement.name,
       size,
       contentType,
       visibility: b.visibility,
-      objectKey: finalKey,
+      objectKey: placement.key,
       url: `${required("APP_URL").replace(/\/$/, "")}/api/v1/content/${id}`,
       status: "ready",
       createdAt: new Date(),
@@ -226,7 +252,7 @@ export async function singleUpload(req: Request) {
       if (!winner) throw error;
       return response(winner, 200);
     }
-    await event(p.email, "Uploaded file", name, p.workspaceId).catch(
+    await event(p.email, "Uploaded file", file.name, p.workspaceId).catch(
       () => undefined,
     );
     return response(file, 201);
@@ -236,7 +262,12 @@ export async function singleUpload(req: Request) {
     source.destroy();
     parser.destroy();
     await task;
-    if (finalKey && !committed)
-      await storage.remove(finalKey).catch(() => undefined);
+    if (placement && !committed) {
+      const { key } = placement;
+      await storage
+        .remove(key)
+        .then(() => releaseObjectKey(p.workspaceId, key, id))
+        .catch(() => undefined);
+    }
   }
 }
