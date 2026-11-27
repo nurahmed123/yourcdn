@@ -3,10 +3,23 @@ name: Deploy to VPS
 on:
   push:
     branches:
-      - master
+      - main
 
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
   deploy:
+    needs: verify
     runs-on: ubuntu-latest
 
     steps:
@@ -81,10 +94,10 @@ jobs:
 
             echo "Pulling latest code..."
             git fetch origin
-            git reset --hard origin/master
+            git reset --hard origin/main
 
             echo "Installing dependencies..."
-            npm install --force
+            npm ci --no-audit --no-fund
 
             echo "Building..."
             npm run build
@@ -167,6 +180,7 @@ jobs:
               else
                 echo "SSL certificate already covers: $ALL_DOMAINS"
               fi
+              bash scripts/configure-upload-proxy.sh "$DOMAIN" "$PORT"
             fi
 
             echo "Deployment successful."
