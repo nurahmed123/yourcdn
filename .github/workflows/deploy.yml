@@ -99,6 +99,18 @@ jobs:
             echo "Installing dependencies..."
             npm ci --no-audit --no-fund
 
+            # Keep authentication origin and generated URLs on the deployed host.
+            if [ -n "$DOMAIN" ]; then
+              export APP_URL="https://$DOMAIN"
+              node --input-type=module -e '
+                import { readFileSync, writeFileSync, existsSync } from "node:fs";
+                const path = ".env.local";
+                const previous = existsSync(path) ? readFileSync(path, "utf8") : "";
+                const lines = previous.split("\n").filter(line => !/^\s*(?:export\s+)?APP_URL\s*=/.test(line));
+                writeFileSync(path, lines.join("\n") + "\nAPP_URL=" + process.env.APP_URL + "\n", { mode: 0o600 });
+              '
+            fi
+
             echo "Building..."
             npm run build
 
